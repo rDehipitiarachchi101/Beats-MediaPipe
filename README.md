@@ -20,13 +20,28 @@ then becomes the forward/back angle, because it is measured in the image plane.
 
 ## Run it on the Mac (now)
 
+The first time, run `./fetch-mediapipe.sh` to download the MediaPipe files into `vendor/` (needs internet).
+
 ```bash
 cd ~/Documents/AnimalLab/MediaPipe && python3 -m http.server 8000
 ```
 
 Open http://localhost:8000 in Chrome and click **Start camera**.
 
-## Run it on the Pixel (later)
+## Demo on the Pixel (one command)
+
+Plug in the phone (USB debugging on), then run the command below. No internet is needed on either device:
+the MediaPipe library, WASM engine and pose model are served from `vendor/`. If that folder is missing,
+the script downloads it once with `./fetch-mediapipe.sh`, which needs internet on the Mac.
+
+```bash
+./demo.sh
+```
+
+The script checks the phone, starts the server, forwards the port and opens the page in
+Chrome on the phone. It reuses the same tab on every run. Keep the terminal open during the demo; Ctrl+C stops it.
+
+## Run it on the Pixel (manual steps)
 
 The browser only allows camera access on `https://` or `localhost`. Choose one option:
 

@@ -55,11 +55,12 @@
 
 <script type="module">
 import { PoseLandmarker, FilesetResolver, DrawingUtils }
-  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+  from "./vendor/vision_bundle.mjs";
 
-const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+// All MediaPipe files are served locally from vendor/ (see fetch-mediapipe.sh), so no internet is needed.
+const WASM = "./vendor/wasm";
 // "lite" is fastest on phones; swap to pose_landmarker_full / _heavy for more accuracy.
-const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const MODEL = "./vendor/pose_landmarker_lite.task";
 
 // Landmark indices (BlazePose 33-point topology)
 const L_SH = 11, R_SH = 12, L_HIP = 23, R_HIP = 24;
