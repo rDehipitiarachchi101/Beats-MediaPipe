@@ -15,8 +15,11 @@ in Chrome on a Mac now and in Chrome on the Pixel later.
 For accurate forward/back lean, film the subject **from the side**. The *lateral* reading
 then becomes the forward/back angle, because it is measured in the image plane.
 
-**Zero (calibrate)** sets the current posture to 0°. **Record** logs every frame, and
-**Download CSV** saves it. You can also **Open video…** to analyze a recorded clip.
+**Zero (calibrate)** sets the current posture to 0°. **Record** starts a new session: it logs every MediaPipe value
+for each frame and, with the live camera, also records a video with the skeleton drawn in. **Stop** downloads both
+files with matching names (`lean_<time>.csv` and `lean_<time>.mp4`, or `.webm` if MP4 isn't supported). The CSV's
+`t_rec_s` column is the playback position in that video. **Download CSV** re-downloads the last session's CSV.
+You can also **Open video…** to analyze a recorded clip (CSV only).
 
 ## Run it on the Mac (now)
 

@@ -64,6 +64,18 @@ const MODEL = "./vendor/pose_landmarker_lite.task";
 
 // Landmark indices (BlazePose 33-point topology)
 const L_SH = 11, R_SH = 12, L_HIP = 23, R_HIP = 24;
+// Names for all 33 landmarks, in index order; used for CSV column headers.
+const LANDMARK_NAMES = [
+  "nose", "left_eye_inner", "left_eye", "left_eye_outer", "right_eye_inner", "right_eye", "right_eye_outer",
+  "left_ear", "right_ear", "mouth_left", "mouth_right",
+  "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist",
+  "left_pinky", "right_pinky", "left_index", "right_index", "left_thumb", "right_thumb",
+  "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle",
+  "left_heel", "right_heel", "left_foot_index", "right_foot_index",
+];
+// Per-landmark values saved each frame: image coords (normalized 0–1, z relative depth),
+// visibility (0–1), and world coords (meters, hip-centred).
+const LM_FIELDS = ["img_x", "img_y", "img_z", "visibility", "world_x", "world_y", "world_z"];
 
 const $ = id => document.getElementById(id);
 const video = $("video"), canvas = $("overlay"), ctx = canvas.getContext("2d");
@@ -73,6 +85,12 @@ let landmarker, draw, running = false, lastVideoTime = -1;
 let offset = { lat: 0, sag: 0, sh: 0 };
 let latest = null, smooth = null;
 let recording = false, rows = [];
+// Video recording: each processed frame is drawn (camera image + skeleton) onto an offscreen canvas,
+// and MediaRecorder records that canvas. So the skeleton in the video is exactly the one in the CSV row.
+const recCanvas = document.createElement("canvas"), recCtx = recCanvas.getContext("2d");
+let recDraw, recorder = null, chunks = [], recStart = 0, recStamp = "";
+const VIDEO_TYPES = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"];
+const videoType = VIDEO_TYPES.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
 let fpsT = performance.now(), fpsN = 0;
 const ALPHA = 0.3; // EMA smoothing factor (1 = no smoothing)
 
@@ -85,6 +103,7 @@ async function init() {
   try { landmarker = await PoseLandmarker.createFromOptions(fileset, opts("GPU")); }
   catch { landmarker = await PoseLandmarker.createFromOptions(fileset, opts("CPU")); }
   draw = new DrawingUtils(ctx);
+  recDraw = new DrawingUtils(recCtx);
   status("Model ready. Start the camera or open a video.");
 }
 
@@ -114,10 +133,15 @@ function loop() {
     if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; }
     const res = landmarker.detectForVideo(video, performance.now());
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (recorder) recCtx.drawImage(video, 0, 0, recCanvas.width, recCanvas.height);
     if (res.landmarks.length) {
       const lm = res.landmarks[0];
       draw.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, { color: "#4cc9f0", lineWidth: 3 });
       draw.drawLandmarks(lm, { color: "#f8961e", radius: 3 });
+      if (recorder) {
+        recDraw.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, { color: "#4cc9f0", lineWidth: 3 });
+        recDraw.drawLandmarks(lm, { color: "#f8961e", radius: 3 });
+      }
       const a = computeAngles(lm, res.worldLandmarks[0], canvas.width, canvas.height);
       smooth = smooth
         ? { lat: smooth.lat + ALPHA * (a.lat - smooth.lat), sag: smooth.sag + ALPHA * (a.sag - smooth.sag),
@@ -126,9 +150,15 @@ function loop() {
       latest = a;
       show(smooth);
       if (recording) {
-        rows.push([ (performance.now()/1000).toFixed(3), video.currentTime.toFixed(3),
-          (a.lat - offset.lat).toFixed(2), (a.sag - offset.sag).toFixed(2),
-          (a.sh - offset.sh).toFixed(2), a.vis.toFixed(3) ]);
+        // Raw data only: timestamps + every landmark, no smoothing and no zero offset.
+        const wl = res.worldLandmarks[0];
+        // t_rec_s = seconds since the video recording started = playback position in the saved video.
+        const tRec = recorder ? performance.now() / 1000 - recStart : NaN;
+        const row = [Date.now(), performance.now() / 1000, video.currentTime, tRec];
+        for (let i = 0; i < lm.length; i++) {
+          row.push(lm[i].x, lm[i].y, lm[i].z, lm[i].visibility, wl[i].x, wl[i].y, wl[i].z);
+        }
+        rows.push(row);
         $("n").textContent = rows.length;
       }
     }
@@ -178,20 +208,60 @@ $("zero").onclick = () => {
   status("Zeroed: current posture = 0°.");
 };
 
-$("rec").onclick = () => {
-  recording = !recording;
-  $("rec").classList.toggle("on", recording);
-  $("rec").textContent = recording ? "■ Stop" : "● Record";
-};
-
-$("csv").onclick = () => {
-  const header = "t_wall_s,t_video_s,lateral_deg,fwd_back_deg,shoulder_tilt_deg,min_visibility\n";
-  const blob = new Blob([header + rows.map(r => r.join(",")).join("\n")], { type: "text/csv" });
+function saveBlob(blob, name) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `lean_${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
+  a.download = name;
   a.click();
-};
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function downloadCsv(name) {
+  const cols = ["t_epoch_ms", "t_page_s", "t_video_s", "t_rec_s"];
+  for (const name of LANDMARK_NAMES) for (const f of LM_FIELDS) cols.push(`${name}_${f}`);
+  // Format numbers only at export: timestamps keep ms precision, landmark values keep 5 decimals.
+  const fmt = r => r.map((v, i) => i === 0 ? String(v) : i < 4 ? (Number.isNaN(v) ? "" : v.toFixed(3)) : v.toFixed(5)).join(",");
+  saveBlob(new Blob([cols.join(",") + "\n" + rows.map(fmt).join("\n")], { type: "text/csv" }), name);
+}
+
+function startRecording() {
+  rows = [];
+  $("n").textContent = 0;
+  recStamp = new Date().toISOString().replace(/[:.]/g, "-");
+  // Video only from the live camera; an opened video file already exists.
+  if (video.srcObject && videoType) {
+    recCanvas.width = video.videoWidth;
+    recCanvas.height = video.videoHeight;
+    recCtx.drawImage(video, 0, 0);
+    chunks = [];
+    recorder = new MediaRecorder(recCanvas.captureStream(30), { mimeType: videoType, videoBitsPerSecond: 5_000_000 });
+    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      const ext = videoType.startsWith("video/mp4") ? "mp4" : "webm";
+      saveBlob(new Blob(chunks, { type: videoType }), `lean_${recStamp}.${ext}`);
+    };
+    recStart = performance.now() / 1000;
+    recorder.start(1000); // hand over data every second, so a long session isn't one huge buffer at the end
+  }
+  recording = true;
+  $("rec").classList.add("on");
+  $("rec").textContent = "■ Stop";
+  status(recorder ? `Recording landmarks + video (${videoType.split(";")[0]})…` : "Recording landmarks…");
+}
+
+function stopRecording() {
+  recording = false;
+  $("rec").classList.remove("on");
+  $("rec").textContent = "● Record";
+  if (recorder) { recorder.stop(); recorder = null; }
+  downloadCsv(`lean_${recStamp}.csv`);
+  status(`Saved lean_${recStamp} (${rows.length} frames). Check the phone's Downloads folder.`);
+}
+
+$("rec").onclick = () => recording ? stopRecording() : startRecording();
+
+// Manual re-download of the last session's CSV.
+$("csv").onclick = () => downloadCsv(`lean_${recStamp || new Date().toISOString().replace(/[:.]/g, "-")}.csv`);
 
 init().catch(e => status("Failed to load MediaPipe: " + e.message));
 </script>
